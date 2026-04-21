@@ -5,6 +5,9 @@ from dotenv import load_dotenv
 from supabase import create_client
 import sib_api_v3_sdk
 from sib_api_v3_sdk.rest import ApiException
+import requests
+
+last_matches = []
 
 
 load_dotenv()
@@ -219,15 +222,14 @@ def send_confirmation_email(team_name: str, captain_name: str,
         return f"Failed to send email: {e}"
     
 # ── TOOL 8 ───────────────────────────────────────────
-import requests
-
+# ── TOOL 8 ───────────────────────────────────────────
 def get_live_matches(game: str = None):
     """Get live and upcoming pro matches from PandaScore API."""
-    
+
     headers = {
         "Authorization": f"Bearer {os.environ['PANDASCORE_API_KEY']}"
     }
-    
+
     game_map = {
         "cs2":               "csgo",
         "valorant":          "valorant",
@@ -235,7 +237,7 @@ def get_live_matches(game: str = None):
         "call of duty":      "codmw",
         "rocket league":     "rl",
     }
-    
+
     if game:
         slug = game_map.get(game.lower())
         if not slug:
@@ -243,68 +245,215 @@ def get_live_matches(game: str = None):
         url = f"https://api.pandascore.co/{slug}/matches/upcoming"
     else:
         url = "https://api.pandascore.co/matches/upcoming"
-    
+
     response = requests.get(url, headers=headers, params={"per_page": 5})
     matches = response.json()
-    
+
     if not matches or isinstance(matches, dict):
         return "No upcoming matches found right now."
-    
+
     output = f"Upcoming matches"
     output += f" for {game}" if game else ""
     output += ":\n"
-    
-    for m in matches[:5]:
+
+    for i, m in enumerate(matches[:5]):
         name      = m.get("name", "TBD vs TBD")
         scheduled = m.get("scheduled_at", "TBD")
         league    = m.get("league", {}).get("name", "Unknown")
+
+        # extract date and time for calendar
         if scheduled and scheduled != "TBD":
-            scheduled = scheduled[:16].replace("T", " ")
-        output += f"  {name} | {league} | {scheduled}\n"
-    
+            date_only = scheduled[:10]          # 2025-06-01
+            time_only = scheduled[11:16]        # 18:00
+            scheduled_display = scheduled[:16].replace("T", " ")
+        else:
+            date_only = ""
+            time_only = ""
+            scheduled_display = "TBD"
+
+        output += (
+            f"\n  {i+1}. {name}\n"
+            f"     League: {league}\n"
+            f"     Time: {scheduled_display}\n"
+            f"     To add to calendar say: 'add match {i+1} to calendar'\n"
+        )
+
+    # store matches globally so agent can reference them
+    global last_matches
+    last_matches = matches[:5]
+
     return output
 
 
+# ── TOOL 8B ──────────────────────────────────────────
+def add_live_match_to_calendar(match_number: int, team_name: str):
+    """Add a live pro match to Google Calendar by its number from the list."""
+
+    global last_matches
+
+    if not last_matches:
+        return "No matches loaded yet. First ask to show matches, then add to calendar."
+
+    if match_number < 1 or match_number > len(last_matches):
+        return f"Invalid match number. Choose between 1 and {len(last_matches)}."
+
+    match = last_matches[match_number - 1]
+    name      = match.get("name", "TBD vs TBD")
+    scheduled = match.get("scheduled_at", "")
+    game      = match.get("videogame", {}).get("name", "Esports")
+
+    if not scheduled:
+        return "This match has no scheduled time yet."
+
+    date_only = scheduled[:10]
+    time_only = scheduled[11:16]
+
+    return add_to_calendar(
+        team_name=f"{team_name} watching {name}",
+        game=game,
+        match_date=date_only,
+        match_time=time_only,
+        format="online — watch live"
+    )
 
 
 
-# ── TEST ALL ──────────────────────────────────────────
-if __name__ == "__main__":
-    print("=== TEST ALL TOOLS ===\n")
 
-    print("--- Tool 1: Get all tournaments ---")
-    print(get_all_tournaments())
+# ── TOOL 9 ───────────────────────────────────────────
 
-    print("\n--- Tool 2: Register a team ---")
-    print(register_team(
-        team_name="Team Dragon",
-        captain_name="Rahul",
-        contact_email="rahul@gmail.com",
-        region="South India",
-        game="Dota 2"
-    ))
-
-    print("\n--- Tool 3: Get all teams ---")
-    print(get_all_teams())
-
-    print("\n--- Tool 4: Check registration status ---")
-    print(check_registration_status("Team Dragon"))
+def create_tournament(
+        name:str,
+        game:str,
+        frormat:str ,
+        start_date:str,
+        end_date:str,
+        prize_pool:str,
+        max_teams:int, 
+        region:str, 
+        organizer_name:str,
+        organizer_email:str
+):
+    existing =supabase.table("tournaments")\
+        .select("*")\
+        .eq("name", name)\
+        .execute()
     
-    print("\n--- Tool 5: Get prize information ---")
-    print(get_prize_info("Dota 2"))
+    if existing.data:
+        return f"Tournament with name '{name}' already exists. Please choose a different name." 
+    
+    #create the tournament
 
-    print("\n--- Tool 6: Get schedule ---")
-    print(get_schedule("Dota 2"))
-    print(get_schedule(team_name="Team Phoenix"))
+    result =supabase.table("tournaments").incert({
+        "name":name , 
+        "game":game,
+        "format":frormat,
+        "start_date":start_date,                
+        "end_date":end_date,
+        "prize_pool":prize_pool,
+        "max_teams":max_teams,
+        "region":region,
+        "organizer_name":organizer_name,
+        "organizer_email":organizer_email,
+        "status":"upcoming",
+        "is_piblic":False 
+    }).execute()
 
-    print("\n--- Tool 7: Send confirmation email ---")
-    print(send_confirmation_email(
-        team_name="Team Dragon",
-        captain_name="Rahul",
-        contact_email="mehod54425@spotshops.com",
-        game="Dota 2"
-    ))
+    if result.data:
+        tournament_id = result.data[0]["id"]
+        return(
+            f"Tournament '{name}' created successfully!\n"
+            f"Game: {game}\n"
+            f"Format: {format}\n"
+            f"Dates: {start_date} to {end_date}\n"
+            f"Prize pool: {prize_pool}\n"
+            f"Max teams: {max_teams}\n"
+            f"Region: {region}\n"
+            f"Tournament ID: {tournament_id}\n"
+            f"Status: Private (contact admin to make it public)"
+        )
 
-    print("\n--- Tool 8: Live matches ---")
-    print(get_live_matches("valorant"))
-    print(get_live_matches())
+    return "Failed to create tournament. Please try again."
+
+
+
+
+# ── TOOL 10 ──────────────────────────────────────────
+from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
+from google.auth.transport.requests import Request
+from googleapiclient.discovery import build
+import pickle
+
+SCOPES = ["https://www.googleapis.com/auth/calendar.events"]
+
+def get_calendar_service():
+    """Get Google Calendar service with authentication."""
+    creds = None
+    
+    if os.path.exists("token.pickle"):
+        with open("token.pickle", "rb") as token:
+            creds = pickle.load(token)
+    
+    if not creds or not creds.valid:
+        if creds and creds.expired and creds.refresh_token:
+            creds.refresh(Request())
+        else:
+            flow = InstalledAppFlow.from_client_secrets_file(
+                "credentials.json", SCOPES
+            )
+            creds = flow.run_local_server(port=0)
+        
+        with open("token.pickle", "wb") as token:
+            pickle.dump(creds, token)
+    
+    return build("calendar", "v3", credentials=creds)
+
+def add_to_calendar(
+    team_name: str,
+    game: str,
+    match_date: str,
+    match_time: str,
+    format: str = "online"
+):
+    """Add a tournament match to Google Calendar."""
+    
+    try:
+        service = get_calendar_service()
+        
+        event = {
+            "summary": f"ArenaX — {game} Match | {team_name}",
+            "description": (
+                f"Team: {team_name}\n"
+                f"Game: {game}\n"
+                f"Format: {format}\n"
+                f"Tournament: ArenaX Season 1\n"
+                f"Contact: admin@arenax.gg"
+            ),
+            "start": {
+                "dateTime": f"{match_date}T{match_time}:00",
+                "timeZone": "Asia/Kolkata"
+            },
+            "end": {
+                "dateTime": f"{match_date}T{match_time}:00",
+                "timeZone": "Asia/Kolkata"
+            },
+            "reminders": {
+                "useDefault": False,
+                "overrides": [
+                    {"method": "email", "minutes": 60},
+                    {"method": "popup", "minutes": 30}
+                ]
+            }
+        }
+        
+        event = service.events().insert(
+            calendarId="primary",
+            body=event
+        ).execute()
+        
+        return f"Match added to Google Calendar! Event: {event.get('htmlLink')}"
+    
+    except Exception as e:
+        return f"Failed to add to calendar: {str(e)}"
+
+
