@@ -1,0 +1,10 @@
+supabase
+langchain
+langchain-openai
+langgraph
+openai
+fastapi
+uvicorn
+python-dotenv
+requests
+sib-api-v3-sdk
